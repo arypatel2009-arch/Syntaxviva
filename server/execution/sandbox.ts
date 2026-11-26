@@ -562,9 +562,27 @@ function transpilePythonToJS(rawPyCode: string): {
   // Strip triple-quoted docstrings
   const cleanedPy = normalizedPy.replace(/"""[\s\S]*?"""|'''[\s\S]*?'''/g, '');
 
+  const rawStringVars = new Set<string>();
+  for (const l of cleanedPy.split('\n')) {
+    const m = l.trim().match(/^([A-Za-z_]\w*)\s*=\s*input\s*\(/);
+    if (m) rawStringVars.add(m[1]);
+  }
+
   const transformPyExpr = (expr: string): string => {
     let out = expr.trim();
     if (!out) return out;
+
+    if (rawStringVars.size > 0) {
+      const strVarNames = Array.from(rawStringVars).join('|');
+      out = out.replace(
+        new RegExp(`\\b(${strVarNames})\\s*\\+\\s*(\\d+)`, 'g'),
+        '(() => { throw new Error("TypeError: can only concatenate str (not \\"int\\") to str"); })()'
+      );
+      out = out.replace(
+        new RegExp(`(\\d+)\\s*\\+\\s*\\b(${strVarNames})\\b`, 'g'),
+        '(() => { throw new Error("TypeError: unsupported operand type(s) for +: \\"int\\" and \\"str\\""); })()'
+      );
+    }
 
     // Convert f-strings: f"hello {x}" or f'hello {x}' -> `hello ${x}`
     out = out.replace(/\bf"((?:\\.|[^"\\])*)"/g, (_m, inner) => {
@@ -646,6 +664,12 @@ function transpilePythonToJS(rawPyCode: string): {
     out = out.replace(
       /([A-Za-z0-9_)\].]+|\([^)]+\))\s*\/\/\s*([A-Za-z0-9_(\[.]+|\([^)]+\))/g,
       'Math.floor(($1) / ($2))'
+    );
+
+    // ZeroDivisionError on literal division or modulo by zero
+    out = out.replace(
+      /(?:\/|%)\s*0(?![0-9.])/g,
+      '/ (() => { throw new Error("ZeroDivisionError: division by zero"); })()'
     );
 
     // Python keyword argument reverse=True/False in sort() / sorted()
@@ -1035,8 +1059,9 @@ function __py_str(val) {
   if (val === true) return 'True';
   if (val === false) return 'False';
   if (val === null || val === undefined) return 'None';
-  if (val === Infinity) return 'inf';
-  if (val === -Infinity) return '-inf';
+  if (val === Infinity || val === -Infinity || Number.isNaN(val)) {
+    throw new Error('ZeroDivisionError: division by zero');
+  }
   if (Array.isArray(val)) return '[' + val.map(__py_str).join(', ') + ']';
   return String(val);
 }
@@ -1069,7 +1094,10 @@ var int = function(val, base) {
   const parts = __splitTokens(s);
   const first = parts.length > 0 ? parts[0] : '0';
   const parsed = base ? parseInt(first, base) : Math.trunc(Number(first));
-  return Number.isNaN(parsed) ? 0 : parsed;
+  if (Number.isNaN(parsed)) {
+    throw new Error("ValueError: invalid literal for int() with base " + (base || 10) + ": '" + s + "'");
+  }
+  return parsed;
 };
 
 var float = function(val) {
@@ -1090,7 +1118,10 @@ var float = function(val) {
   if (firstLower === '-inf' || firstLower === '-infinity') return -Infinity;
   if (firstLower === 'inf' || firstLower === '+inf' || firstLower === 'infinity' || firstLower === '+infinity') return Infinity;
   const parsed = Number(first);
-  return Number.isNaN(parsed) ? 0.0 : parsed;
+  if (Number.isNaN(parsed)) {
+    throw new Error("ValueError: could not convert string to float: '" + s + "'");
+  }
+  return parsed;
 };
 
 var str = function(val) {
@@ -1239,6 +1270,21 @@ var any = function(iter) {
   for (const x of __py_iter(iter)) if (bool(x)) return true;
   return false;
 };
+
+function __py_add(a, b) {
+  if (
+    (typeof a === 'string' && typeof b === 'number') ||
+    (typeof a === 'number' && typeof b === 'string') ||
+    (Array.isArray(a) && !Array.isArray(b)) ||
+    (!Array.isArray(a) && Array.isArray(b))
+  ) {
+    throw new Error('TypeError: can only concatenate str (not "int") to str');
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.concat(b);
+  }
+  return a + b;
+}
 
 function __py_idx(obj, idx) {
   if (obj == null) return undefined;

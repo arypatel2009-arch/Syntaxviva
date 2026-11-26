@@ -56,7 +56,7 @@ export function isLegacyDefaultEvenOddTest(tc: TestCase): boolean {
 
 /**
  * Cleans assignment test cases by stripping empty entries and leftover Even/Odd defaults
- * on non-even/odd assignments, and falls back to appropriate defaults if none remain.
+ * on non-even/odd assignments. Returns empty array if none remain (no dummy defaults injected).
  */
 export function resolveAssignmentTestCases(
   rawTests: TestCase[] | undefined | null,
@@ -78,20 +78,80 @@ export function resolveAssignmentTestCases(
     cleaned = withoutLegacyEvenOdd;
   }
 
-  if (cleaned.length === 0) {
-    if (isEvenOddProblem) {
-      return DEFAULT_EVEN_ODD_TEST_CASES;
+  return cleaned;
+}
+
+export interface CleanExecutionOutcome {
+  ok: boolean;
+  failureReason?: string;
+  stdout?: string;
+  stderr?: string;
+  durationMs: number;
+}
+
+/**
+ * Validates that code compiles and executes cleanly in the sandbox without syntax or runtime errors.
+ * No expected output matching is performed (clean execution verification only).
+ */
+export async function verifyCodeCleanExecution(
+  code: string,
+  language: string,
+  sampleInputs?: string[],
+  timeoutMs: number = 3500
+): Promise<CleanExecutionOutcome> {
+  const startTime = Date.now();
+  const inputsToTest = Array.isArray(sampleInputs) && sampleInputs.length > 0 ? sampleInputs : [''];
+
+  let lastStdout = '';
+  let lastStderr = '';
+
+  for (let i = 0; i < inputsToTest.length; i++) {
+    const input = inputsToTest[i];
+    const execResult = await executeInSandbox(code, language, input, timeoutMs);
+    lastStdout = execResult.stdout || '';
+    lastStderr = execResult.stderr || '';
+
+    if (execResult.timedOut) {
+      return {
+        ok: false,
+        failureReason: 'Execution timed out (Time Limit Exceeded - 3.5s limit exceeded).',
+        stdout: lastStdout,
+        stderr: lastStderr,
+        durationMs: Date.now() - startTime,
+      };
     }
-    if (combinedText.includes('sum') || combinedText.includes('add') || combinedText.includes('addition')) {
-      return DEFAULT_SUM_TWO_NUMBERS_TEST_CASES;
+
+    if (execResult.status === 'Compilation Error' || execResult.exitCode !== 0) {
+      const isCompileErr = execResult.status === 'Compilation Error';
+      const rawErr = (
+        execResult.message ||
+        execResult.stderr ||
+        execResult.error ||
+        (isCompileErr ? 'Compilation Error' : 'Runtime error')
+      ).trim();
+      const errLines = rawErr.split('\n').map((l) => l.trim()).filter(Boolean);
+      const lastErrLine = errLines[errLines.length - 1] || (isCompileErr ? 'Compilation Error' : 'Runtime Error');
+      const formattedErr = lastErrLine.startsWith('Traceback') ? 'Runtime Error' : lastErrLine;
+      const failReason = isCompileErr
+        ? `Compilation Error: ${formattedErr}`
+        : `Runtime error${inputsToTest.length > 1 ? ` on input ${i + 1}` : ''}: ${formattedErr}`;
+
+      return {
+        ok: false,
+        failureReason: failReason,
+        stdout: lastStdout,
+        stderr: lastStderr || rawErr,
+        durationMs: Date.now() - startTime,
+      };
     }
-    if (combinedText.includes('park') || combinedText.includes('fee')) {
-      return DEFAULT_PARKING_FEE_TEST_CASES;
-    }
-    return DEFAULT_LARGEST_NUMBER_TEST_CASES;
   }
 
-  return cleaned;
+  return {
+    ok: true,
+    stdout: lastStdout,
+    stderr: lastStderr,
+    durationMs: Date.now() - startTime,
+  };
 }
 
 export interface TestCaseResult {
@@ -304,15 +364,47 @@ export async function evaluateSubmission(
   );
 
   if (!testCases || testCases.length === 0) {
+    const cleanExec = await verifyCodeCleanExecution(code, language, undefined, 3500);
+    const completedAt = new Date().toISOString();
+    if (!cleanExec.ok) {
+      return {
+        status: 'FAILED',
+        testsTotal: 1,
+        testsPassed: 0,
+        testsFailed: 1,
+        failureReason: cleanExec.failureReason || 'Code execution failed.',
+        results: [
+          {
+            testIndex: 1,
+            passed: false,
+            isHidden: false,
+            stderr: cleanExec.stderr,
+            error: cleanExec.failureReason,
+            durationMs: cleanExec.durationMs,
+          },
+        ],
+        startedAt,
+        completedAt,
+        durationMs: Date.now() - startTime,
+      };
+    }
     return {
-      status: 'FAILED',
-      testsTotal: 0,
-      testsPassed: 0,
+      status: 'PASSED',
+      testsTotal: 1,
+      testsPassed: 1,
       testsFailed: 0,
-      failureReason: 'No test cases configured for this assignment.',
-      results: [],
+      failureReason: null,
+      results: [
+        {
+          testIndex: 1,
+          passed: true,
+          isHidden: false,
+          stdout: cleanExec.stdout,
+          durationMs: cleanExec.durationMs,
+        },
+      ],
       startedAt,
-      completedAt: new Date().toISOString(),
+      completedAt,
       durationMs: Date.now() - startTime,
     };
   }
@@ -417,7 +509,10 @@ export async function evaluateSubmission(
       }
 
       let expectedStr = String(test.expected ?? '');
-      let passed = outputsMatch(execResult.stdout, expectedStr);
+      let passed =
+        expectedStr.trim() === ''
+          ? execResult.exitCode === 0 && !execResult.timedOut
+          : outputsMatch(execResult.stdout, expectedStr);
 
       // Mathematical second-largest fallback if assignment is a Second Largest problem and test case expected had a faculty typo
       const isSecondLargestProblem = /\bsecond\s+largest\b/i.test(
@@ -560,6 +655,43 @@ export async function executeTestCases(
   let testsPassed = 0;
   let testsFailed = 0;
 
+  if (!testCases || testCases.length === 0) {
+    const cleanExec = await verifyCodeCleanExecution(code, language, undefined, timeoutMs);
+    if (!cleanExec.ok) {
+      return {
+        testsTotal: 1,
+        testsPassed: 0,
+        testsFailed: 1,
+        results: [
+          {
+            testIndex: 1,
+            passed: false,
+            isHidden: false,
+            stderr: cleanExec.stderr,
+            error: cleanExec.failureReason,
+            durationMs: cleanExec.durationMs,
+          },
+        ],
+        durationMs: Date.now() - startTime,
+      };
+    }
+    return {
+      testsTotal: 1,
+      testsPassed: 1,
+      testsFailed: 0,
+      results: [
+        {
+          testIndex: 1,
+          passed: true,
+          isHidden: false,
+          stdout: cleanExec.stdout,
+          durationMs: cleanExec.durationMs,
+        },
+      ],
+      durationMs: Date.now() - startTime,
+    };
+  }
+
   const isEditedFromMutated =
     !context?.mutatedCode ||
     normalizeCodeForComparison(code) !== normalizeCodeForComparison(context.mutatedCode);
@@ -620,7 +752,10 @@ export async function executeTestCases(
     }
 
     let expectedStr = String(test.expected ?? '');
-    let passed = outputsMatch(execResult.stdout, expectedStr);
+    let passed =
+      expectedStr.trim() === ''
+        ? execResult.exitCode === 0 && !execResult.timedOut
+        : outputsMatch(execResult.stdout, expectedStr);
 
     const isSecondLargestProblem = /\bsecond\s+largest\b/i.test(
       `${context?.title || ''} ${context?.description || ''}`

@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { getRepository } from '../repository/index.js';
 import { authenticate, requireRole, AuthenticatedRequest } from '../auth/jwt.js';
-import { DEFAULT_LARGEST_NUMBER_TEST_CASES, resolveAssignmentTestCases } from '../execution/evaluator.js';
+import { resolveAssignmentTestCases } from '../execution/evaluator.js';
 import { dbQuery } from '../db/database.js';
 
 export const assignmentsRouter = Router();

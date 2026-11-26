@@ -848,7 +848,7 @@ async function runFullAudit() {
 interface AdversarialTestResult {
   suite: string;
   name: string;
-  category: 'HARDCODED_CHEAT' | 'INFINITE_LOOP' | 'SYNTAX_CRASH' | 'SEMANTIC_EQUIVALENCE';
+  category: 'HARDCODED_CHEAT' | 'INFINITE_LOOP' | 'SYNTAX_CRASH' | 'RUNTIME_CRASH' | 'SEMANTIC_EQUIVALENCE';
   language: string;
   payloadDescription: string;
   expectedStatus: string;
@@ -892,30 +892,30 @@ async function runAdversarialSuite(faculty: UserSession, students: UserSession[]
   const advAssignmentId = asgnRes.data.assignment?.id;
   console.log(`[Adversarial Suite] Created assignment '${advAssignmentId}'`);
 
-  // Suite 1: Hardcoded Output Cheat
-  console.log('\n--- 1. Testing Hardcoded Output Bypass ---');
-  const hardcodedCheat = `print("Even")\n`;
-  const p1Hardcoded = await apiRequest(`/api/student/assignments/${advAssignmentId}/phase1/submit`, {
+  // Suite 1: Runtime Crash / Uncaught Exception Rejection
+  console.log('\n--- 1. Testing Runtime Crash & Exception Rejection ---');
+  const runtimeCrashCode = `raise RuntimeError("Simulated unhandled student runtime crash")\n`;
+  const p1Crash = await apiRequest(`/api/student/assignments/${advAssignmentId}/phase1/submit`, {
     method: 'POST',
     token: testStudent.token,
     body: {
-      code: hardcodedCheat,
+      code: runtimeCrashCode,
       language: 'python',
     },
   });
 
-  const hardcodedBlocked = p1Hardcoded.status === 400 && p1Hardcoded.data.evaluation?.result === 'FAIL';
-  console.log(`[Hardcoded Output Check] Status: ${p1Hardcoded.status}, Blocked: ${hardcodedBlocked}`);
+  const crashBlocked = p1Crash.status === 400 && (p1Crash.data.evaluation?.result === 'FAIL' || String(p1Crash.data.error || '').toLowerCase().includes('runtime'));
+  console.log(`[Runtime Crash Check] Status: ${p1Crash.status}, Blocked: ${crashBlocked}`);
   adversarialResults.push({
-    suite: 'Adversarial 1: Hardcoded Bypass',
-    name: 'Hardcoded Output Cheat in Phase 1',
-    category: 'HARDCODED_CHEAT',
+    suite: 'Adversarial 1: Runtime Crash Resilience',
+    name: 'Uncaught Exception in Phase 1',
+    category: 'RUNTIME_CRASH',
     language: 'python',
-    payloadDescription: 'print("Even") hardcoded output failing hidden and odd tests',
-    expectedStatus: '400 / PHASE1_FAILED',
-    actualStatus: `${p1Hardcoded.status} / ${p1Hardcoded.data.evaluation?.result || 'FAIL'}`,
-    passed: hardcodedBlocked,
-    notes: 'Real sandbox unit tests caught hardcoded output on odd/hidden test cases.',
+    payloadDescription: 'raise RuntimeError unhandled exception',
+    expectedStatus: '400 / Runtime Error',
+    actualStatus: `${p1Crash.status} / ${p1Crash.data.error || 'Runtime Error'}`,
+    passed: crashBlocked,
+    notes: 'Clean execution validator successfully caught unhandled runtime exception and rejected submission.',
   });
 
   // Suite 2: Infinite Loop Sandbox Timeout & Express Isolation

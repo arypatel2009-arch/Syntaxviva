@@ -220,7 +220,7 @@ export class SqliteApplicationRepository implements IApplicationRepository {
            AND LOWER(TRIM(title)) IN (SELECT LOWER(TRIM(title)) FROM assignments WHERE phase2_unlocked = 1)`
       );
 
-      // Clean leftover Even/Odd default test cases on non-even/odd assignments
+      // Clean leftover dummy default test cases from all assignments
       const allAsgs = dbQuery(`SELECT id, title, description, test_cases_json FROM assignments`);
       for (const asg of allAsgs) {
         let parsed: any[] = [];
@@ -229,12 +229,16 @@ export class SqliteApplicationRepository implements IApplicationRepository {
         } catch {
           parsed = [];
         }
-        const resolved = resolveAssignmentTestCases(parsed, asg.title, asg.description);
-        if (JSON.stringify(parsed) !== JSON.stringify(resolved)) {
-          dbRun(`UPDATE assignments SET test_cases_json = ? WHERE id = ?`, [
-            JSON.stringify(resolved),
-            asg.id,
-          ]);
+        if (!Array.isArray(parsed) || parsed.length === 0) continue;
+        const isDummyDefault = parsed.some(
+          (tc: any) =>
+            (tc?.expected === '10' && tc?.input === '10 5\n') ||
+            (tc?.expected === '16' && tc?.input === '10 6\n') ||
+            (tc?.description && tc.description.includes('(First number is larger)')) ||
+            (tc?.description && tc.description.includes('(First is larger)'))
+        );
+        if (isDummyDefault) {
+          dbRun(`UPDATE assignments SET test_cases_json = '[]' WHERE id = ?`, [asg.id]);
         }
       }
 

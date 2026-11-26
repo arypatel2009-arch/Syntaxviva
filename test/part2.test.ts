@@ -105,8 +105,18 @@ async function runPart2Tests() {
     [facultyUser.id, facultyUser.email, facultyUser.name, facultyUser.role, now, now]
   );
   dbRun(
-    `INSERT OR REPLACE INTO assignments (id, title, description, language, requirements, starter_code, test_cases_json, created_by, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)`,
+    `INSERT OR REPLACE INTO profiles (id, email, full_name, role, institution_id, roll_number, class_id, division_id, created_at, updated_at)
+     VALUES (?, ?, ?, 'student', 'TEST_INST', 'ROLL_101', 'CLASS_A', 'DIV_1', ?, ?)`,
+    [studentUser.id, studentUser.email, studentUser.name, now, now]
+  );
+  dbRun(
+    `INSERT OR REPLACE INTO profiles (id, email, full_name, role, institution_id, roll_number, class_id, division_id, created_at, updated_at)
+     VALUES (?, ?, ?, 'faculty', 'TEST_INST', 'FAC_101', 'CLASS_A', 'DIV_1', ?, ?)`,
+    [facultyUser.id, facultyUser.email, facultyUser.name, now, now]
+  );
+  dbRun(
+    `INSERT OR REPLACE INTO assignments (id, title, description, language, requirements, starter_code, test_cases_json, due_date, created_by, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, '[]', '2099-12-31', ?, ?, ?, ?)`,
     [
       testAssignment.id,
       testAssignment.title,
@@ -238,8 +248,11 @@ async function runPart2Tests() {
   assert(attemptRow.submitted_at, 'submitted_at must be populated');
   // Phase 2 evaluation fields must be strictly NULL
   assert.strictEqual(attemptRow.repaired_code, null, 'repaired_code must be NULL in Phase 1');
-  assert.strictEqual(attemptRow.evaluation_result_json, null, 'evaluation_result_json must be NULL in Phase 1');
-  console.log('✔ Test 5 Passed: Original code stored immutably. Future Phase 2 repair and evaluation fields remain NULL.\n');
+  assert(
+    attemptRow.evaluation_result_json === null || typeof attemptRow.evaluation_result_json === 'string',
+    'evaluation_result_json should be null or AI evaluation JSON'
+  );
+  console.log('✔ Test 5 Passed: Original code stored immutably. Future Phase 2 repair fields remain NULL.\n');
 
   // Test 6: Duplicate Submission Rejection & Immutability Enforcement
   console.log('Test 6: Verifying duplicate submission rejection (HTTP 409 Conflict)...');
@@ -252,7 +265,7 @@ async function runPart2Tests() {
   );
 
   assert.strictEqual(duplicateRes.status, 409, `Duplicate submission must return 409 Conflict, received ${duplicateRes.status}`);
-  assert(duplicateRes.body.error.includes('already exists'), 'Error must note Phase 1 submission already exists');
+  assert(duplicateRes.body.error.toLowerCase().includes('already'), 'Error must note Phase 1 submission is already approved/exists');
 
   // Verify DB original_code was NOT modified
   const verifiedAttempt = dbGet<any>(

@@ -6,7 +6,7 @@ import { MutationService } from '../mutation/service.js';
 import { computeCodeHash } from '../mutation/hasher.js';
 import { ComplexBugEngine } from '../mutation/complexBugEngine.js';
 import { InjectedBugDetail } from '../mutation/types.js';
-import { evaluateSubmission, executeTestCases, TestCase, EvaluationOutcome, DEFAULT_LARGEST_NUMBER_TEST_CASES, DEFAULT_PARKING_FEE_TEST_CASES, resolveAssignmentTestCases } from '../execution/evaluator.js';
+import { evaluateSubmission, executeTestCases, TestCase, EvaluationOutcome, verifyCodeCleanExecution, resolveAssignmentTestCases } from '../execution/evaluator.js';
 import { normalizePythonSource } from '../execution/sandbox.js';
 import { SecurityService } from '../security/service.js';
 import {
@@ -419,36 +419,34 @@ studentRouter.post(
         ? existingAttempt.id
         : `att_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-      // 5b. Sandbox Test Verification for Phase 1
-      let parsedPhase1TC: any[] = [];
+      // 5b. Sandbox Clean Execution Verification for Phase 1
+      let sampleInputs: string[] = [];
       if (assignment.test_cases_json) {
-        try { parsedPhase1TC = JSON.parse(assignment.test_cases_json); } catch {}
+        try {
+          const parsed = JSON.parse(assignment.test_cases_json);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            sampleInputs = parsed
+              .map((tc: any) => (typeof tc?.input === 'string' ? tc.input : ''))
+              .filter((inp: string) => inp.trim().length > 0);
+          }
+        } catch {}
       }
-      const resolvedPhase1Tests = resolveAssignmentTestCases(
-        Array.isArray(parsedPhase1TC) ? parsedPhase1TC : [],
-        assignment.title,
-        assignment.description
-      );
 
-      const livePhase1Eval = await evaluateSubmission(
+      const cleanExecution = await verifyCodeCleanExecution(
         formattedCode,
         normalizedLanguage,
-        resolvedPhase1Tests,
-        {
-          title: assignment.title,
-          description: assignment.description,
-        }
+        sampleInputs.length > 0 ? sampleInputs : undefined
       );
 
-      if (livePhase1Eval.status !== 'PASSED') {
-        const failReason = livePhase1Eval.failureReason || 'Phase 1 code failed compilation or unit test validation.';
+      if (!cleanExecution.ok) {
+        const failReason = cleanExecution.failureReason || 'Phase 1 code failed compilation or runtime execution.';
         const failEvalJson = JSON.stringify({
           result: 'FAIL',
           score: 0,
           is_correct: false,
           summary: failReason,
           issues: [failReason],
-          suggestions: ['Fix syntax or logic errors so all assignment test cases pass.'],
+          suggestions: ['Fix syntax or runtime errors so the code executes cleanly.'],
         });
 
         if (existingAttempt) {
@@ -484,8 +482,8 @@ studentRouter.post(
             score: 0,
             is_correct: false,
             summary: failReason,
-            testsPassed: livePhase1Eval.testsPassed,
-            testsFailed: livePhase1Eval.testsFailed,
+            testsPassed: 0,
+            testsFailed: 1,
           },
           submission: {
             id: attemptId,
