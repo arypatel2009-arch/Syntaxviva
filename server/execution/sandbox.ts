@@ -1621,6 +1621,12 @@ function transpileCompiledLanguageToJS(
     return `__STR_LITERAL_${idx}__`;
   });
 
+  // Strip C/C++/Java numeric literal suffixes (0.10f, 300.0F, 100L, 100ULL) outside strings & hex literals
+  body = body.replace(
+    /(?<![a-zA-Z0-9_xX.])(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?(?:[fFdD]|[uU]?[lL]{1,2}|[lL]{1,2}[uU]?|[uU])\b/g,
+    (_m, num, exp = '') => `${num}${exp}`
+  );
+
   // Transform C++/Java containers and arrays
   body = body.replace(
     /\bvector\s*<\s*[^>]+\s*>\s+([A-Za-z_]\w*)\s*\(\s*([^,)]+)(?:\s*,\s*([^)]+))?\s*\)\s*;/g,
@@ -1735,7 +1741,8 @@ function transpileCompiledLanguageToJS(
   body = body.replace(/\b([A-Za-z_]\w*)\s*\/=\s*([^;]+);/g, '$1 = Math.trunc($1 / ($2));');
 
   // Integer division helper: mid = (low + high) / 2 -> mid = Math.trunc(((low + high)) / 2)
-  body = body.replace(/(\([^()]+\)|[A-Za-z0-9_]+)\s*\/\s*(\d+)/g, 'Math.trunc(($1) / $2)');
+  // Avoid triggering on decimal floats like 10.0 / 2.0
+  body = body.replace(/(?<![.\w])(\([^()]+\)|[A-Za-z_]\w*|\d+)\s*\/\s*(\d+)(?![.\d])/g, 'Math.trunc(($1) / $2)');
 
   // C++/Java member helpers (.size() -> .length, .push_back( -> .push()
   body = body.replace(/\.push_back\s*\(/g, '.push(');

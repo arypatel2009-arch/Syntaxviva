@@ -9,7 +9,7 @@
 import { getRepository } from '../repository/index.js';
 import { normalizePythonSource } from '../execution/sandbox.js';
 import { MutationEngine } from './engine.js';
-import { ComplexBugEngine } from './complexBugEngine.js';
+import { ComplexBugEngine, CohortBugContext } from './complexBugEngine.js';
 import { computeCodeHash, createDeterministicRNG } from './hasher.js';
 import { MutationResult, MutationTypeCode } from './types.js';
 
@@ -313,6 +313,57 @@ export class MutationService {
 
     let result: MutationResult | null = null;
 
+    // 0. Build assignment-wide cohort anti-repetition context from prior students' mutations
+    const cohortTypeCounts = new Map<string, number>();
+    const cohortLineTypeCounts = new Map<string, number>();
+    const cohortComboSignatures = new Set<string>();
+
+    if (attempt.assignment_id) {
+      try {
+        const assignmentSubs = await repo.getSubmissions({ assignmentId: attempt.assignment_id });
+        for (const sub of assignmentSubs) {
+          if (!sub || sub.id === attempt.id || sub.studentId === attempt.student_id) continue;
+          const rawMeta = sub.mutationMetadataJson ?? sub.mutation_metadata_json;
+          let metaObj: any = null;
+          if (typeof rawMeta === 'string' && rawMeta.trim()) {
+            try { metaObj = JSON.parse(rawMeta); } catch {}
+          } else if (rawMeta && typeof rawMeta === 'object') {
+            metaObj = rawMeta;
+          }
+
+          const bugsList: any[] = Array.isArray(metaObj?.bugs) ? metaObj.bugs : [];
+          if (bugsList.length > 0) {
+            const typeSigs: string[] = [];
+            const lineTypeSigs: string[] = [];
+            for (const b of bugsList) {
+              const mType = typeof b?.mutationType === 'string' ? b.mutationType : '';
+              if (!mType) continue;
+              const bLine = Number(b?.location?.line || b?.line || 0);
+              cohortTypeCounts.set(mType, (cohortTypeCounts.get(mType) || 0) + 1);
+              cohortLineTypeCounts.set(`${bLine}:${mType}`, (cohortLineTypeCounts.get(`${bLine}:${mType}`) || 0) + 1);
+              typeSigs.push(mType);
+              lineTypeSigs.push(`${bLine}:${mType}`);
+            }
+            if (typeSigs.length > 0) cohortComboSignatures.add(typeSigs.sort().join('|'));
+            if (lineTypeSigs.length > 0) cohortComboSignatures.add(lineTypeSigs.sort().join('|'));
+          } else if (typeof (sub.mutationType ?? sub.mutation_type) === 'string') {
+            const mType = sub.mutationType ?? sub.mutation_type;
+            if (mType && mType !== 'NONE') {
+              cohortTypeCounts.set(mType, (cohortTypeCounts.get(mType) || 0) + 1);
+            }
+          }
+        }
+      } catch (cohortErr) {
+        console.warn('[MutationService] Could not inspect assignment cohort bug history:', cohortErr);
+      }
+    }
+
+    const cohortContext: CohortBugContext = {
+      cohortTypeCounts,
+      cohortLineTypeCounts,
+      cohortComboSignatures,
+    };
+
     // 1. Try ComplexBugEngine first (injecting 3 distinct, non-conflicting complex defects per student)
     const complexEngine = ComplexBugEngine.getInstance();
     const threeBugsResult = complexEngine.selectThreeComplexBugs(
@@ -320,7 +371,8 @@ export class MutationService {
       language,
       studentSeed,
       options?.requestedMutationType,
-      options?.previousBugCategories
+      options?.previousBugCategories,
+      cohortContext
     );
 
     if (threeBugsResult && threeBugsResult.bugs && threeBugsResult.bugs.length > 0) {
